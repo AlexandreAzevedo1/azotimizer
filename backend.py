@@ -1,12 +1,17 @@
 import ctypes
+import hashlib
+import http.server
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
+import webbrowser
 import winreg
 from pathlib import Path
 from typing import Any
@@ -157,6 +162,182 @@ class AzotimizerAPI:
     def close_window(self) -> None:
         if self._window:
             self._window.destroy()
+
+    def _data_dir(self) -> Path:
+        d = Path(os.environ.get("APPDATA", Path.home())) / "AZOTIMIZER"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _users_file(self) -> Path:
+        return self._data_dir() / "users.json"
+
+    def _session_file(self) -> Path:
+        return self._data_dir() / "session.json"
+
+    def _hash_password(self, password: str, salt_hex: str | None = None) -> tuple[str, str]:
+        salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+        return salt.hex(), dk.hex()
+
+    # ---- Authentication (Email/Password + Google OAuth 2.0) ----
+    def get_auth_session(self) -> dict[str, Any]:
+        """Return currently signed-in user session if present."""
+        sf = self._session_file()
+        if sf.exists():
+            try:
+                user = json.loads(sf.read_text(encoding="utf-8"))
+                if user and user.get("email"):
+                    return {"ok": True, "authenticated": True, "user": user}
+            except Exception:
+                pass
+        return {"ok": True, "authenticated": False, "user": None}
+
+    def register_account(self, name: str, email: str, password: str) -> dict[str, Any]:
+        name = (name or "").strip()
+        email = (email or "").strip().lower()
+        if not name or not email or "@" not in email:
+            return {"ok": False, "error": "Informe um nome e um e-mail válido."}
+        if len(password or "") < 6:
+            return {"ok": False, "error": "A senha deve ter pelo menos 6 caracteres."}
+
+        uf = self._users_file()
+        users: dict[str, Any] = {}
+        if uf.exists():
+            try:
+                users = json.loads(uf.read_text(encoding="utf-8"))
+            except Exception:
+                users = {}
+
+        if email in users:
+            return {"ok": False, "error": "Já existe uma conta cadastrada com este e-mail."}
+
+        salt, pw_hash = self._hash_password(password)
+        users[email] = {
+            "name": name,
+            "email": email,
+            "salt": salt,
+            "pw_hash": pw_hash,
+            "provider": "local",
+        }
+        uf.write_text(json.dumps(users, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        session_user = {"name": name, "email": email, "provider": "local"}
+        self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "user": session_user}
+
+    def login_account(self, email: str, password: str) -> dict[str, Any]:
+        email = (email or "").strip().lower()
+        uf = self._users_file()
+        if not uf.exists():
+            return {"ok": False, "error": "Nenhuma conta encontrada. Crie uma conta primeiro."}
+        try:
+            users = json.loads(uf.read_text(encoding="utf-8"))
+        except Exception:
+            users = {}
+
+        record = users.get(email)
+        if not record:
+            return {"ok": False, "error": "E-mail não cadastrado."}
+        _, pw_hash = self._hash_password(password or "", record.get("salt"))
+        if not secrets.compare_digest(pw_hash, record.get("pw_hash", "")):
+            return {"ok": False, "error": "Senha incorreta."}
+
+        session_user = {"name": record["name"], "email": email, "provider": "local"}
+        self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "user": session_user}
+
+    def login_with_google(self) -> dict[str, Any]:
+        """Run Google OAuth 2.0 loopback flow using Desktop Client ID from config.json."""
+        cfg = _load_config()
+        client_id = (cfg.get("google_client_id") or "").strip()
+        client_secret = (cfg.get("google_client_secret") or "").strip()
+        if not client_id:
+            return {
+                "ok": False,
+                "error": "Google OAuth não configurado: adicione 'google_client_id' no config.json (Google Cloud Console > Tipo: App para computador).",
+            }
+
+        auth_result: dict[str, Any] = {}
+
+        class CallbackHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if "code" in qs:
+                    auth_result["code"] = qs["code"][0]
+                    body = b"<h2>Login concluido no AZOTIMIZER! Pode fechar esta aba.</h2>"
+                else:
+                    auth_result["error"] = qs.get("error", ["Acesso negado"])[0]
+                    body = b"<h2>Login cancelado.</h2>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), CallbackHandler)
+        port = server.server_address[1]
+        redirect_uri = f"http://127.0.0.1:{port}/callback"
+        state = secrets.token_urlsafe(16)
+
+        params = urllib.parse.urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+                "prompt": "select_account",
+            }
+        )
+        webbrowser.open(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+        server.timeout = 120
+        server.handle_request()
+        server.server_close()
+
+        if "code" not in auth_result:
+            return {"ok": False, "error": auth_result.get("error", "Login com Google cancelado ou expirou.")}
+
+        token_data = {
+            "code": auth_result["code"],
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        }
+        if client_secret:
+            token_data["client_secret"] = client_secret
+
+        req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=urllib.parse.urlencode(token_data).encode("utf-8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            tokens = json.loads(resp.read().decode("utf-8"))
+
+        info_req = urllib.request.Request(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        )
+        with urllib.request.urlopen(info_req, timeout=15) as resp:
+            profile = json.loads(resp.read().decode("utf-8"))
+
+        session_user = {
+            "name": profile.get("name") or profile.get("email", "Usuário Google"),
+            "email": profile.get("email", ""),
+            "picture": profile.get("picture", ""),
+            "provider": "google",
+        }
+        self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "user": session_user}
+
+    def logout_account(self) -> dict[str, Any]:
+        sf = self._session_file()
+        if sf.exists():
+            sf.unlink()
+        return {"ok": True}
 
     # ---- Admin & System Info ----
     def get_app_status(self) -> dict[str, Any]:

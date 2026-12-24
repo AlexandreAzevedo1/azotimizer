@@ -1,4 +1,6 @@
 {
-  "app_version": "1.0.0",
-  "github_repo": "AlexandreAzevedo1/azotimizer"
+  "app_version": "1.0.1",
+  "github_repo": "AlexandreAzevedo1/azotimizer",
+  "google_client_id": "",
+  "google_client_secret": ""
 }

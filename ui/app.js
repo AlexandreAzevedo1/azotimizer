@@ -301,7 +301,89 @@ window.applyDns = async (mode) => {
   showToast(res.ok ? res.message : res.error, !res.ok);
 };
 
+let authMode = "login";
+
+function setAuthError(msg) {
+  const errEl = document.getElementById("auth-error");
+  if (!msg) {
+    errEl.style.display = "none";
+    errEl.textContent = "";
+  } else {
+    errEl.style.display = "block";
+    errEl.textContent = msg;
+  }
+}
+
+function enterAppWithUser(user) {
+  document.getElementById("auth-screen").classList.add("hidden");
+  const pill = document.getElementById("user-pill");
+  document.getElementById("user-name-label").textContent = user.name || user.email;
+  pill.style.display = "flex";
+}
+
+function setupAuthUI() {
+  const tabLogin = document.getElementById("tab-login");
+  const tabReg = document.getElementById("tab-register");
+  const fieldName = document.getElementById("field-name");
+  const submitBtn = document.getElementById("auth-submit-btn");
+
+  const setMode = (mode) => {
+    authMode = mode;
+    setAuthError("");
+    tabLogin.classList.toggle("active", mode === "login");
+    tabReg.classList.toggle("active", mode === "register");
+    fieldName.style.display = mode === "register" ? "flex" : "none";
+    submitBtn.textContent = mode === "register" ? "Criar Conta" : "Entrar no AZOTIMIZER";
+  };
+
+  tabLogin.addEventListener("click", () => setMode("login"));
+  tabReg.addEventListener("click", () => setMode("register"));
+
+  document.getElementById("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthError("");
+    const name = document.getElementById("auth-name").value;
+    const email = document.getElementById("auth-email").value;
+    const password = document.getElementById("auth-password").value;
+
+    const res = authMode === "register"
+      ? await window.pywebview.api.register_account(name, email, password)
+      : await window.pywebview.api.login_account(email, password);
+
+    if (!res.ok) {
+      setAuthError(res.error || "Falha na autenticação.");
+      return;
+    }
+    enterAppWithUser(res.user);
+  });
+
+  document.getElementById("btn-google-login").addEventListener("click", async () => {
+    setAuthError("");
+    const btn = document.getElementById("btn-google-login");
+    btn.disabled = true;
+    const res = await window.pywebview.api.login_with_google();
+    btn.disabled = false;
+    if (!res.ok) {
+      setAuthError(res.error || "Falha no login com Google.");
+      return;
+    }
+    enterAppWithUser(res.user);
+  });
+
+  document.getElementById("btn-logout").addEventListener("click", async () => {
+    await window.pywebview.api.logout_account();
+    document.getElementById("user-pill").style.display = "none";
+    document.getElementById("auth-screen").classList.remove("hidden");
+  });
+}
+
 window.addEventListener("pywebviewready", async () => {
+  setupAuthUI();
+  const sess = await window.pywebview.api.get_auth_session();
+  if (sess && sess.authenticated && sess.user) {
+    enterAppWithUser(sess.user);
+  }
+
   // Navigation
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
