@@ -183,6 +183,9 @@
         <button class="nav-btn" data-view="backup" title="Backup & Restauração">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
         </button>
+        <button class="nav-btn admin-only-nav" id="nav-admin-pcs" data-view="admin_pcs" style="display:none;" title="Painel Admin: PCs Instalados">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        </button>
       </nav>
 
       <div class="sidebar-version" id="app-version">v1.0.0</div>
@@ -480,6 +483,38 @@
               <p class="muted">Salva o estado atual do Registro e drivers do Windows (requer Administrador).</p>
             </div>
             <button class="btn-primary" id="btn-create-restore">Criar Ponto de Restauração</button>
+          </div>
+        </section>
+
+        <!-- ADMIN ONLY: INSTALLED PCS FLEET -->
+        <section id="view-admin_pcs" class="view">
+          <div class="view-header">
+            <div>
+              <h1>Painel Admin • PCs Instalados</h1>
+              <p>Visão exclusiva do administrador com as máquinas onde o AZOTIMIZER está ativo.</p>
+            </div>
+            <button class="btn-primary" id="btn-refresh-fleet">↻ Atualizar Lista</button>
+          </div>
+          <div id="fleet-cloud-banner" class="card" style="margin-bottom: 12px; display:none;"></div>
+          <div class="card">
+            <div class="fleet-table-wrap">
+              <table class="fleet-table">
+                <thead>
+                  <tr>
+                    <th>Hostname</th>
+                    <th>Usuário</th>
+                    <th>Sistema</th>
+                    <th>CPU</th>
+                    <th>GPU</th>
+                    <th>RAM</th>
+                    <th>Nota</th>
+                    <th>Versão</th>
+                    <th>Último Acesso</th>
+                  </tr>
+                </thead>
+                <tbody id="fleet-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </section>
       </main>

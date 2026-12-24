@@ -87,6 +87,41 @@ function switchView(viewName) {
     v.classList.toggle("active", v.id === `view-${viewName}`);
   });
   if (viewName === "startup") loadStartup();
+  if (viewName === "admin_pcs") loadAdminFleet();
+}
+
+async function loadAdminFleet() {
+  const tbody = document.getElementById("fleet-tbody");
+  const banner = document.getElementById("fleet-cloud-banner");
+  const res = await window.pywebview.api.get_admin_devices();
+  if (!res.ok) {
+    tbody.innerHTML = `<tr><td colspan="9">${res.error || "Sem permissão."}</td></tr>`;
+    return;
+  }
+  if (!res.cloud_connected) {
+    banner.style.display = "block";
+    banner.innerHTML = `<strong>Modo Local:</strong> exibindo apenas os PCs registrados localmente. Para ver <strong>todos os PCs de clientes pela internet</strong>, conecte um banco gratuito no <code>config.json</code> (<code>supabase_url</code> e <code>supabase_anon_key</code>).`;
+  } else {
+    banner.style.display = "none";
+  }
+  const devices = res.devices || [];
+  if (!devices.length) {
+    tbody.innerHTML = `<tr><td colspan="9">Nenhum dispositivo registrado ainda.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = devices.map((d) => `
+    <tr>
+      <td><strong>${d.hostname || "-"}</strong></td>
+      <td>${d.user_email || "-"}</td>
+      <td>${d.os || "-"}</td>
+      <td>${d.cpu || "-"}</td>
+      <td>${d.gpu || "-"}</td>
+      <td>${d.ram_gb || "-"} GB</td>
+      <td><span class="fleet-score-pill">${d.score ?? "-"}/100</span></td>
+      <td>v${d.app_version || "-"}</td>
+      <td>${d.last_seen || "-"}</td>
+    </tr>
+  `).join("");
 }
 
 function renderScoreBars(score) {
@@ -317,8 +352,11 @@ function setAuthError(msg) {
 function enterAppWithUser(user) {
   document.getElementById("auth-screen").classList.add("hidden");
   const pill = document.getElementById("user-pill");
-  document.getElementById("user-name-label").textContent = user.name || user.email;
+  const badge = user.is_app_admin ? " (ADMIN)" : "";
+  document.getElementById("user-name-label").textContent = (user.name || user.email) + badge;
   pill.style.display = "flex";
+  document.getElementById("nav-admin-pcs").style.display = user.is_app_admin ? "flex" : "none";
+  window.pywebview.api.report_device_checkin(null).catch(() => {});
 }
 
 function setupAuthUI() {
@@ -373,8 +411,12 @@ function setupAuthUI() {
   document.getElementById("btn-logout").addEventListener("click", async () => {
     await window.pywebview.api.logout_account();
     document.getElementById("user-pill").style.display = "none";
+    document.getElementById("nav-admin-pcs").style.display = "none";
+    switchView("dashboard");
     document.getElementById("auth-screen").classList.remove("hidden");
   });
+
+  document.getElementById("btn-refresh-fleet").addEventListener("click", loadAdminFleet);
 }
 
 window.addEventListener("pywebviewready", async () => {

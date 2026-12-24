@@ -179,6 +179,22 @@ class AzotimizerAPI:
         dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
         return salt.hex(), dk.hex()
 
+    def _is_app_admin_email(self, email: str) -> bool:
+        cfg = _load_config()
+        admins = [str(e).strip().lower() for e in cfg.get("admin_emails", []) if str(e).strip()]
+        if admins:
+            return email.strip().lower() in admins
+        # If admin_emails is not yet locked, the first registered user acts as admin
+        uf = self._users_file()
+        if uf.exists():
+            try:
+                users = json.loads(uf.read_text(encoding="utf-8"))
+                first_email = next(iter(users.keys()), "")
+                return email.strip().lower() == first_email.lower()
+            except Exception:
+                pass
+        return False
+
     # ---- Authentication (Email/Password + Google OAuth 2.0) ----
     def get_auth_session(self) -> dict[str, Any]:
         """Return currently signed-in user session if present."""
@@ -187,6 +203,7 @@ class AzotimizerAPI:
             try:
                 user = json.loads(sf.read_text(encoding="utf-8"))
                 if user and user.get("email"):
+                    user["is_app_admin"] = self._is_app_admin_email(user["email"])
                     return {"ok": True, "authenticated": True, "user": user}
             except Exception:
                 pass
@@ -221,7 +238,12 @@ class AzotimizerAPI:
         }
         uf.write_text(json.dumps(users, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        session_user = {"name": name, "email": email, "provider": "local"}
+        session_user = {
+            "name": name,
+            "email": email,
+            "provider": "local",
+            "is_app_admin": self._is_app_admin_email(email),
+        }
         self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
         return {"ok": True, "user": session_user}
 
@@ -242,7 +264,12 @@ class AzotimizerAPI:
         if not secrets.compare_digest(pw_hash, record.get("pw_hash", "")):
             return {"ok": False, "error": "Senha incorreta."}
 
-        session_user = {"name": record["name"], "email": email, "provider": "local"}
+        session_user = {
+            "name": record["name"],
+            "email": email,
+            "provider": "local",
+            "is_app_admin": self._is_app_admin_email(email),
+        }
         self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
         return {"ok": True, "user": session_user}
 
@@ -329,6 +356,7 @@ class AzotimizerAPI:
             "email": profile.get("email", ""),
             "picture": profile.get("picture", ""),
             "provider": "google",
+            "is_app_admin": self._is_app_admin_email(profile.get("email", "")),
         }
         self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
         return {"ok": True, "user": session_user}
@@ -338,6 +366,88 @@ class AzotimizerAPI:
         if sf.exists():
             sf.unlink()
         return {"ok": True}
+
+    # ---- Admin Fleet / Installed PCs ----
+    def report_device_checkin(self, overview: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Record this PC locally and optionally sync to Supabase if configured."""
+        import platform
+
+        sess = self.get_auth_session()
+        user_email = (sess.get("user") or {}).get("email", "visitante")
+        cfg = _load_config()
+        ov = overview or self.get_system_overview()
+        device = {
+            "hostname": platform.node(),
+            "user_email": user_email,
+            "os": ov.get("os", ""),
+            "cpu": ov.get("cpu_name", ""),
+            "gpu": f"{ov.get('gpu_name', '')} ({ov.get('gpu_vram_gb', '?')} GB)",
+            "ram_gb": ov.get("ram_total_gb", 0),
+            "score": ov.get("score", 0),
+            "app_version": cfg.get("app_version", "1.0.2"),
+            "last_seen": time.strftime("%d/%m/%Y %H:%M:%S"),
+        }
+
+        fleet_file = self._data_dir() / "fleet_cache.json"
+        fleet: dict[str, Any] = {}
+        if fleet_file.exists():
+            try:
+                fleet = json.loads(fleet_file.read_text(encoding="utf-8"))
+            except Exception:
+                fleet = {}
+        fleet[device["hostname"]] = device
+        fleet_file.write_text(json.dumps(fleet, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        sb_url = (cfg.get("supabase_url") or "").strip().rstrip("/")
+        sb_key = (cfg.get("supabase_anon_key") or "").strip()
+        if sb_url and sb_key:
+            try:
+                req = urllib.request.Request(
+                    f"{sb_url}/rest/v1/azotimizer_devices?on_conflict=hostname",
+                    data=json.dumps(device).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "apikey": sb_key,
+                        "Authorization": f"Bearer {sb_key}",
+                        "Content-Type": "application/json",
+                        "Prefer": "resolution=merge-duplicates",
+                    },
+                )
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception:
+                pass
+        return {"ok": True, "device": device}
+
+    def get_admin_devices(self) -> dict[str, Any]:
+        """Return all installed PCs (requires app admin account)."""
+        sess = self.get_auth_session()
+        user = sess.get("user") or {}
+        if not user.get("is_app_admin"):
+            return {"ok": False, "error": "Acesso restrito ao Administrador do AZOTIMIZER.", "devices": []}
+
+        cfg = _load_config()
+        sb_url = (cfg.get("supabase_url") or "").strip().rstrip("/")
+        sb_key = (cfg.get("supabase_anon_key") or "").strip()
+        if sb_url and sb_key:
+            try:
+                req = urllib.request.Request(
+                    f"{sb_url}/rest/v1/azotimizer_devices?select=*&order=last_seen.desc",
+                    headers={"apikey": sb_key, "Authorization": f"Bearer {sb_key}"},
+                )
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    rows = json.loads(resp.read().decode("utf-8"))
+                return {"ok": True, "cloud_connected": True, "devices": rows}
+            except Exception as exc:
+                return {"ok": False, "cloud_connected": False, "error": str(exc), "devices": []}
+
+        fleet_file = self._data_dir() / "fleet_cache.json"
+        devices: list[Any] = []
+        if fleet_file.exists():
+            try:
+                devices = list(json.loads(fleet_file.read_text(encoding="utf-8")).values())
+            except Exception:
+                devices = []
+        return {"ok": True, "cloud_connected": False, "devices": devices}
 
     # ---- Admin & System Info ----
     def get_app_status(self) -> dict[str, Any]:

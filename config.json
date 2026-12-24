@@ -1,6 +1,9 @@
 {
-  "app_version": "1.0.1",
+  "app_version": "1.0.2",
   "github_repo": "AlexandreAzevedo1/azotimizer",
   "google_client_id": "",
-  "google_client_secret": ""
+  "google_client_secret": "",
+  "admin_emails": [],
+  "supabase_url": "",
+  "supabase_anon_key": ""
 }
