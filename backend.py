@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import shutil
+import smtplib
 import socket
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import winreg
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any
 
@@ -209,6 +212,78 @@ class AzotimizerAPI:
                 pass
         return {"ok": True, "authenticated": False, "user": None}
 
+    def _send_welcome_email(self, name: str, to_email: str) -> tuple[bool, str]:
+        """Send a styled Red & Black HTML welcome email via SMTP if configured."""
+        cfg = _load_config()
+        local_smtp = self._data_dir() / "smtp_config.json"
+        if local_smtp.exists():
+            try:
+                cfg = {**cfg, **json.loads(local_smtp.read_text(encoding="utf-8"))}
+            except Exception:
+                pass
+
+        smtp_host = (cfg.get("smtp_host") or "smtp.gmail.com").strip()
+        smtp_port = int(cfg.get("smtp_port") or 587)
+        smtp_user = (cfg.get("smtp_user") or "").strip()
+        smtp_pass = (cfg.get("smtp_password") or "").strip()
+        if not smtp_user or not smtp_pass:
+            return False, "SMTP não configurado"
+
+        html_body = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<body style="margin:0;padding:0;background:#070709;font-family:'Segoe UI',Arial,sans-serif;color:#f4f4f5;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#070709;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table width="540" cellpadding="0" cellspacing="0" style="background:#121218;border:1px solid #7f1d1d;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td align="center" style="background:linear-gradient(135deg,#450a0a,#121218);padding:28px 24px;border-bottom:1px solid #dc2626;">
+              <div style="font-size:28px;font-weight:900;letter-spacing:6px;color:#ff3b3b;">AZOTIMIZER</div>
+              <div style="font-size:11px;letter-spacing:2px;color:#fca5a5;margin-top:6px;">MOTOR DE OTIMIZAÇÃO • BEM-VINDO</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 28px 22px;">
+              <h2 style="margin:0 0 12px;color:#ffffff;font-size:20px;">Olá, {name}!</h2>
+              <p style="margin:0 0 14px;color:#d4d4d8;font-size:14px;line-height:1.6;">
+                Sua conta no <strong style="color:#ff3b3b;">AZOTIMIZER</strong> foi criada com sucesso!
+              </p>
+              <p style="margin:0 0 20px;color:#a1a1aa;font-size:13px;line-height:1.6;">
+                Volte para o aplicativo e entre usando o seu e-mail <strong style="color:#ffffff;">{to_email}</strong> e sua senha cadastrada para liberar o painel completo de desempenho, telemetria ao vivo e otimizações.
+              </p>
+              <div style="background:#09090d;border:1px solid #27272a;border-radius:10px;padding:14px 16px;font-size:12px;color:#fca5a5;">
+                100% Gratuito • Modo Seguro • Controle Total do seu PC
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:16px 24px;background:#09090d;color:#71717a;font-size:11px;border-top:1px solid #1f1f27;">
+              AZOTIMIZER • Mensagem automática de boas-vindas
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = "Bem-vindo ao AZOTIMIZER — Conta criada com sucesso!"
+        msg["From"] = f"AZOTIMIZER <{smtp_user}>"
+        msg["To"] = to_email
+        msg.attach(MIMEText(f"Olá {name}, sua conta no AZOTIMIZER ({to_email}) foi criada com sucesso! Volte ao app e faça login.", "plain", "utf-8"))
+        msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+        try:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as server:
+                server.starttls()
+                server.login(smtp_user, smtp_pass)
+                server.sendmail(smtp_user, [to_email], msg.as_string())
+            return True, "E-mail enviado"
+        except Exception as exc:
+            return False, str(exc)
+
     def register_account(self, name: str, email: str, password: str) -> dict[str, Any]:
         name = (name or "").strip()
         email = (email or "").strip().lower()
@@ -238,14 +313,19 @@ class AzotimizerAPI:
         }
         uf.write_text(json.dumps(users, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        session_user = {
-            "name": name,
+        email_sent, email_note = self._send_welcome_email(name, email)
+        return {
+            "ok": True,
+            "created": True,
             "email": email,
-            "provider": "local",
-            "is_app_admin": self._is_app_admin_email(email),
+            "email_sent": email_sent,
+            "email_note": email_note,
+            "message": (
+                "Conta criada com sucesso! Enviamos um e-mail de confirmação. Faça login para entrar."
+                if email_sent
+                else "Conta criada com sucesso! Faça login abaixo para entrar."
+            ),
         }
-        self._session_file().write_text(json.dumps(session_user, indent=2, ensure_ascii=False), encoding="utf-8")
-        return {"ok": True, "user": session_user}
 
     def login_account(self, email: str, password: str) -> dict[str, Any]:
         email = (email or "").strip().lower()

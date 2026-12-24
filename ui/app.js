@@ -338,8 +338,9 @@ window.applyDns = async (mode) => {
 
 let authMode = "login";
 
-function setAuthError(msg) {
+function setAuthError(msg, isSuccess = false) {
   const errEl = document.getElementById("auth-error");
+  errEl.classList.toggle("success", isSuccess);
   if (!msg) {
     errEl.style.display = "none";
     errEl.textContent = "";
@@ -390,6 +391,13 @@ function setupAuthUI() {
 
     if (!res.ok) {
       setAuthError(res.error || "Falha na autenticação.");
+      return;
+    }
+    if (res.created) {
+      setMode("login");
+      document.getElementById("auth-email").value = res.email || email;
+      document.getElementById("auth-password").value = "";
+      setAuthError(res.message || "Conta criada com sucesso! Faça login abaixo.", true);
       return;
     }
     enterAppWithUser(res.user);

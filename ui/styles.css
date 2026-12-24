@@ -340,6 +340,11 @@ body {
   border-radius: 8px;
   padding: 8px 10px;
 }
+.auth-error.success {
+  color: #86efac;
+  background: rgba(22, 163, 74, 0.14);
+  border-color: rgba(34, 197, 94, 0.4);
+}
 
 .auth-submit { width: 100%; padding: 11px; font-size: 13px; margin-top: 4px; }
 
