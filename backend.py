@@ -589,6 +589,7 @@ class AzotimizerAPI:
 
             current_exe = Path(sys.executable)
             log_file = temp_dir / "azotimizer_update.log"
+            ps_file = temp_dir / "azotimizer_swap.ps1"
             ps_script = (
                 f'$ErrorActionPreference = "Continue"\n'
                 f'$exeName = [System.IO.Path]::GetFileNameWithoutExtension("{current_exe}")\n'
@@ -598,7 +599,7 @@ class AzotimizerAPI:
                 f'}}\n'
                 f'Start-Sleep -Milliseconds 500\n'
                 f'$copied = $false\n'
-                f'for ($i = 0; $i -lt 20; $i++) {{\n'
+                f'for ($i = 0; $i -lt 25; $i++) {{\n'
                 f'  try {{\n'
                 f'    Copy-Item -LiteralPath "{new_exe}" -Destination "{current_exe}" -Force -ErrorAction Stop\n'
                 f'    $copied = $true\n'
@@ -612,13 +613,16 @@ class AzotimizerAPI:
                 f'  Remove-Item -LiteralPath "{new_exe}" -Force -ErrorAction SilentlyContinue\n'
                 f'  Start-Process -FilePath "{current_exe}"\n'
                 f'}}\n'
+                f'Remove-Item -LiteralPath "{ps_file}" -Force -ErrorAction SilentlyContinue\n'
             )
-            encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-                creationflags=flags,
-                close_fds=True,
+            ps_file.write_text(ps_script, encoding="utf-8-sig")
+            ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "open",
+                "powershell.exe",
+                f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps_file}"',
+                str(temp_dir),
+                0,
             )
             if self._window:
                 self._window.destroy()
