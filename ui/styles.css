@@ -433,6 +433,71 @@ body {
   font-weight: 700;
 }
 
+/* FPS EXPECTATION GRID */
+.fps-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.fps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.fps-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fps-card.installed {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: linear-gradient(145deg, rgba(127, 29, 29, 0.16), var(--bg-card));
+}
+.fps-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.fps-game-name { font-size: 14px; font-weight: 700; }
+.fps-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+}
+.fps-badge.inst {
+  background: rgba(220, 38, 38, 0.25);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+.fps-main-num {
+  font-size: 28px;
+  font-weight: 800;
+  color: #fff;
+}
+.fps-main-num small { font-size: 12px; color: #fca5a5; margin-left: 4px; }
+.fps-bar-bg {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.fps-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #991b1b, #ff3b3b);
+  border-radius: 99px;
+}
+.fps-meta-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 @keyframes auraPulse {
   0% { transform: scale(0.92); opacity: 0.7; }
   100% { transform: scale(1.12); opacity: 1; }

@@ -896,6 +896,170 @@ class AzotimizerAPI:
             "message": f"Limpeza concluída: {removed_files} itens removidos ({freed_mb} MB liberados).",
         }
 
+    # ---- Installed Games & Hardware FPS Estimator ----
+    def _detect_installed_game_names(self) -> list[str]:
+        """Scan Windows Uninstall Registry, Steam manifests, Epic manifests, and Riot folder."""
+        found: list[str] = []
+        reg_paths = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]
+        for root, path in reg_paths:
+            try:
+                with winreg.OpenKey(root, path, 0, winreg.KEY_READ) as key:
+                    i = 0
+                    while True:
+                        try:
+                            sub_name = winreg.EnumKey(key, i)
+                            i += 1
+                            with winreg.OpenKey(key, sub_name, 0, winreg.KEY_READ) as sub:
+                                try:
+                                    dn, _ = winreg.QueryValueEx(sub, "DisplayName")
+                                    if dn:
+                                        found.append(str(dn))
+                                except OSError:
+                                    pass
+                        except OSError:
+                            break
+            except OSError:
+                continue
+
+        # Epic Games manifests
+        epic_dir = Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests")
+        if epic_dir.exists():
+            for item in epic_dir.glob("*.item"):
+                try:
+                    data = json.loads(item.read_text(encoding="utf-8", errors="ignore"))
+                    if data.get("DisplayName"):
+                        found.append(str(data["DisplayName"]))
+                except Exception:
+                    pass
+
+        # Steam default + common library folders
+        steam_apps = [
+            Path(r"C:\Program Files (x86)\Steam\steamapps"),
+            Path(r"D:\SteamLibrary\steamapps"),
+            Path(r"E:\SteamLibrary\steamapps"),
+        ]
+        for sa in steam_apps:
+            if sa.exists():
+                for acf in sa.glob("appmanifest_*.acf"):
+                    try:
+                        txt = acf.read_text(encoding="utf-8", errors="ignore")
+                        for line in txt.splitlines():
+                            if '"name"' in line:
+                                parts = line.split('"')
+                                if len(parts) >= 4:
+                                    found.append(parts[3])
+                                break
+                    except Exception:
+                        pass
+
+        # Riot Games folder
+        riot_dir = Path(r"C:\Riot Games")
+        if riot_dir.exists():
+            for sub in riot_dir.iterdir():
+                if sub.is_dir():
+                    found.append(sub.name)
+
+        return found
+
+    def _hardware_tier_multipliers(self, ov: dict[str, Any]) -> tuple[float, float]:
+        """Return (gpu_mult, cpu_mult) normalized around 1.0 = RX 580 / Ryzen 5 5600 class."""
+        gpu = (ov.get("gpu_name") or "").lower()
+        cpu = (ov.get("cpu_name") or "").lower()
+        vram = float(ov.get("gpu_vram_gb") or 4)
+        cores = int(ov.get("cpu_cores") or 4)
+
+        gpu_mult = 0.85
+        if any(k in gpu for k in ["4090", "4080", "7900 xtx", "7900 xt"]):
+            gpu_mult = 2.6
+        elif any(k in gpu for k in ["4070", "3080", "3090", "7800 xt", "6800 xt"]):
+            gpu_mult = 2.05
+        elif any(k in gpu for k in ["4060", "3070", "3060 ti", "6700 xt", "7700 xt"]):
+            gpu_mult = 1.65
+        elif any(k in gpu for k in ["3060", "2070", "2060", "6600", "1080", "5700"]):
+            gpu_mult = 1.35
+        elif any(k in gpu for k in ["rx 580", "rx 570", "1660", "1650", "1060", "rx 590"]):
+            gpu_mult = 1.0
+        elif any(k in gpu for k in ["1050", "rx 560", "rx 550", "gt 1030"]):
+            gpu_mult = 0.65
+        elif any(k in gpu for k in ["uhd", "iris", "vega", "radeon(tm) graphics"]):
+            gpu_mult = 0.42
+        elif vram >= 8:
+            gpu_mult = 1.15
+
+        cpu_mult = 0.85
+        if any(k in cpu for k in ["7800x3d", "9800x3d", "14900", "13900", "14700", "13700"]):
+            cpu_mult = 1.45
+        elif any(k in cpu for k in ["5600", "5700", "5800", "7600", "12400", "12600", "13400", "13600"]):
+            cpu_mult = 1.05
+        elif any(k in cpu for k in ["3600", "3700", "10400", "11400", "11600"]):
+            cpu_mult = 0.92
+        elif cores >= 8:
+            cpu_mult = 1.1
+        elif cores <= 4:
+            cpu_mult = 0.72
+
+        return gpu_mult, cpu_mult
+
+    def get_games_fps_estimate(self, preset: str = "1080p_comp") -> dict[str, Any]:
+        """Return installed status and hardware-calibrated FPS expectations for top PC games."""
+        ov = self.get_system_overview()
+        installed_names = self._detect_installed_game_names()
+        installed_blob = " | ".join(installed_names).lower()
+
+        gpu_mult, cpu_mult = self._hardware_tier_multipliers(ov)
+        preset_factor = {"1080p_comp": 1.0, "1080p_high": 0.74, "1440p_high": 0.56}.get(preset, 1.0)
+        tweaks = ov.get("tweaks", {})
+        tweak_bonus = 1.0 + (0.04 if tweaks.get("high_perf_power") else 0) + (0.03 if tweaks.get("game_dvr_off") else 0)
+
+        catalog = [
+            {"name": "VALORANT", "keys": ["valorant"], "genre": "FPS Tático", "base_fps": 255, "cpu_weight": 0.7},
+            {"name": "Counter-Strike 2", "keys": ["counter-strike 2", "cs2"], "genre": "FPS Competitivo", "base_fps": 165, "cpu_weight": 0.55},
+            {"name": "League of Legends", "keys": ["league of legends"], "genre": "MOBA", "base_fps": 230, "cpu_weight": 0.75},
+            {"name": "Fortnite", "keys": ["fortnite"], "genre": "Battle Royale", "base_fps": 175, "cpu_weight": 0.45},
+            {"name": "GTA V / FiveM", "keys": ["grand theft auto v", "gta v", "fivem"], "genre": "Ação / RP", "base_fps": 102, "cpu_weight": 0.4},
+            {"name": "Apex Legends", "keys": ["apex legends"], "genre": "Battle Royale", "base_fps": 125, "cpu_weight": 0.35},
+            {"name": "Call of Duty: Warzone", "keys": ["call of duty", "warzone"], "genre": "Battle Royale", "base_fps": 76, "cpu_weight": 0.35},
+            {"name": "Minecraft", "keys": ["minecraft"], "genre": "Sandbox", "base_fps": 240, "cpu_weight": 0.75},
+            {"name": "Rocket League", "keys": ["rocket league"], "genre": "Esporte", "base_fps": 245, "cpu_weight": 0.45},
+            {"name": "Rainbow Six Siege", "keys": ["rainbow six"], "genre": "FPS Tático", "base_fps": 160, "cpu_weight": 0.4},
+            {"name": "Roblox", "keys": ["roblox"], "genre": "Plataforma", "base_fps": 140, "cpu_weight": 0.65},
+            {"name": "Red Dead Redemption 2", "keys": ["red dead redemption 2"], "genre": "Mundo Aberto", "base_fps": 62, "cpu_weight": 0.25},
+        ]
+
+        results = []
+        for g in catalog:
+            is_inst = any(k in installed_blob for k in g["keys"])
+            cw = g["cpu_weight"]
+            combined = (cpu_mult * cw) + (gpu_mult * (1.0 - cw))
+            mid_fps = max(24, round(g["base_fps"] * combined * preset_factor * tweak_bonus))
+            min_fps = max(18, round(mid_fps * 0.86))
+            max_fps = round(mid_fps * 1.12)
+            rating = "Excelente" if mid_fps >= 144 else ("Fluido" if mid_fps >= 60 else "Jogável")
+            results.append(
+                {
+                    "name": g["name"],
+                    "genre": g["genre"],
+                    "installed": is_inst,
+                    "fps_avg": mid_fps,
+                    "fps_range": f"{min_fps} – {max_fps} FPS",
+                    "rating": rating,
+                }
+            )
+
+        # Put installed games first, then by FPS
+        results.sort(key=lambda x: (not x["installed"], -x["fps_avg"]))
+        return {
+            "ok": True,
+            "preset": preset,
+            "hardware_summary": f"{ov.get('cpu_name')} • {ov.get('gpu_name')} ({ov.get('gpu_vram_gb', '?')} GB) • {ov.get('ram_total_gb')} GB RAM",
+            "installed_count": sum(1 for r in results if r["installed"]),
+            "games": results,
+        }
+
     def optimize_network(self, dns_mode: str = "cloudflare") -> dict[str, Any]:
         """Flush DNS and optionally set Cloudflare (1.1.1.1), Google (8.8.8.8), or DHCP DNS."""
         if not is_admin():

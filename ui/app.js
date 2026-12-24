@@ -88,6 +88,39 @@ function switchView(viewName) {
   });
   if (viewName === "startup") loadStartup();
   if (viewName === "admin_pcs") loadAdminFleet();
+  if (viewName === "fps_games") loadFpsGames(currentFpsPreset);
+}
+
+let currentFpsPreset = "1080p_comp";
+
+async function loadFpsGames(preset = "1080p_comp") {
+  currentFpsPreset = preset;
+  const grid = document.getElementById("fps-games-grid");
+  const summary = document.getElementById("fps-hw-summary");
+  grid.innerHTML = "<div class='muted'>Analisando jogos instalados e hardware...</div>";
+  const res = await window.pywebview.api.get_games_fps_estimate(preset);
+  if (!res || !res.ok) {
+    grid.innerHTML = "<div class='muted'>Não foi possível calcular a estimativa.</div>";
+    return;
+  }
+  summary.textContent = `${res.hardware_summary} • ${res.installed_count} jogo(s) detectado(s) no PC`;
+  grid.innerHTML = res.games.map((g) => {
+    const pct = Math.min(100, Math.round((g.fps_avg / 280) * 100));
+    return `
+      <div class="fps-card ${g.installed ? "installed" : ""}">
+        <div class="fps-card-top">
+          <span class="fps-game-name">${g.name}</span>
+          <span class="fps-badge ${g.installed ? "inst" : ""}">${g.installed ? "INSTALADO" : g.genre}</span>
+        </div>
+        <div class="fps-main-num">~${g.fps_avg}<small>FPS médio</small></div>
+        <div class="fps-bar-bg"><div class="fps-bar-fill" style="width:${pct}%"></div></div>
+        <div class="fps-meta-row">
+          <span>Faixa: ${g.fps_range}</span>
+          <span>${g.rating}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
 }
 
 async function loadAdminFleet() {
@@ -425,6 +458,18 @@ function setupAuthUI() {
   });
 
   document.getElementById("btn-refresh-fleet").addEventListener("click", loadAdminFleet);
+
+  document.querySelectorAll(".fps-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".fps-preset-btn").forEach((b) => {
+        b.classList.remove("btn-primary", "active");
+        b.classList.add("btn-secondary");
+      });
+      btn.classList.remove("btn-secondary");
+      btn.classList.add("btn-primary", "active");
+      loadFpsGames(btn.dataset.preset);
+    });
+  });
 }
 
 window.addEventListener("pywebviewready", async () => {

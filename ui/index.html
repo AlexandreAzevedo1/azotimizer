@@ -168,6 +168,9 @@
         <button class="nav-btn" data-view="games" title="GPU & Jogos">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg>
         </button>
+        <button class="nav-btn" data-view="fps_games" title="Expectativa de FPS">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+        </button>
         <button class="nav-btn" data-view="network" title="Rede & DNS">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
         </button>
@@ -406,6 +409,22 @@
             </div>
           </div>
           <div class="tweaks-list" id="tweaks-games"></div>
+        </section>
+
+        <!-- FPS EXPECTATION VIEW -->
+        <section id="view-fps_games" class="view">
+          <div class="view-header">
+            <div>
+              <h1>Expectativa de FPS • Jogos</h1>
+              <p id="fps-hw-summary">Estimativa calibrada para o seu hardware (CPU + GPU + RAM) e jogos detectados no PC.</p>
+            </div>
+            <div class="fps-presets">
+              <button class="btn-primary fps-preset-btn active" data-preset="1080p_comp">1080p Competitivo</button>
+              <button class="btn-secondary fps-preset-btn" data-preset="1080p_high">1080p Alto</button>
+              <button class="btn-secondary fps-preset-btn" data-preset="1440p_high">1440p Alto</button>
+            </div>
+          </div>
+          <div id="fps-games-grid" class="fps-grid"></div>
         </section>
 
         <!-- NETWORK VIEW -->
