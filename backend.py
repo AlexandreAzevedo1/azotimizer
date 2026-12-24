@@ -495,35 +495,44 @@ class AzotimizerAPI:
             return {"ok": False, "has_update": False, "error": str(exc)}
 
     def install_update(self, download_url: str) -> dict[str, Any]:
-        """Download new AZOTIMIZER.exe and swap it cleanly on restart."""
+        """Download new AZOTIMIZER.exe and swap it cleanly via detached PowerShell."""
         if not getattr(sys, "frozen", False):
             return {"ok": False, "error": "Auto-update só funciona no executável compilado (.exe)."}
         try:
+            import base64
+
             temp_dir = Path(os.environ.get("TEMP", "."))
             new_exe = temp_dir / "AZOTIMIZER_update.exe"
             req = urllib.request.Request(download_url, headers={"User-Agent": "AZOTIMIZER-Updater"})
-            with urllib.request.urlopen(req, timeout=60) as resp, open(new_exe, "wb") as f:
+            with urllib.request.urlopen(req, timeout=90) as resp, open(new_exe, "wb") as f:
                 shutil.copyfileobj(resp, f)
 
             current_exe = Path(sys.executable)
-            swap_cmd = temp_dir / "azotimizer_swap.cmd"
-            swap_cmd.write_text(
-                f'@echo off\n'
-                f'timeout /t 2 /nobreak >nul\n'
-                f'move /y "{new_exe}" "{current_exe}" >nul\n'
-                f'start "" "{current_exe}"\n'
-                f'del "%~f0"\n',
-                encoding="utf-8",
+            pid = os.getpid()
+            ps_script = (
+                f'Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue\n'
+                f'Start-Sleep -Milliseconds 500\n'
+                f'for ($i = 0; $i -lt 15; $i++) {{\n'
+                f'  try {{\n'
+                f'    Move-Item -LiteralPath "{new_exe}" -Destination "{current_exe}" -Force -ErrorAction Stop\n'
+                f'    break\n'
+                f'  }} catch {{\n'
+                f'    Start-Sleep -Milliseconds 400\n'
+                f'  }}\n'
+                f'}}\n'
+                f'Start-Process -FilePath "{current_exe}"\n'
             )
+            encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
             subprocess.Popen(
-                ["cmd", "/c", str(swap_cmd)],
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+                close_fds=True,
             )
             if self._window:
                 self._window.destroy()
-            return {"ok": True}
+            os._exit(0)
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": f"Falha ao atualizar: {exc}"}
 
     def request_admin(self) -> dict[str, Any]:
         res = relaunch_as_admin()
