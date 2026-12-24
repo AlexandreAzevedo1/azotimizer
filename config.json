@@ -1,9 +1,9 @@
 {
-  "app_version": "1.0.5",
+  "app_version": "1.0.6",
   "github_repo": "AlexandreAzevedo1/azotimizer",
   "google_client_id": "",
   "google_client_secret": "",
   "admin_emails": ["xxazevedoxx2004@gmail.com"],
-  "supabase_url": "",
-  "supabase_anon_key": ""
+  "supabase_url": "https://vwszjvhismxoottdfgyv.supabase.co",
+  "supabase_anon_key": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ3c3pqdmhpc214b290dGRmZ3l2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgxNDQ0ODcsImV4cCI6MjExMzcyMDQ4N30.15gkCJ4dbLTVQo43ien2BTUIhNoQjX3vatANxf2WAj4"
 }
