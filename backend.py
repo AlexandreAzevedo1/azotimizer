@@ -588,24 +588,36 @@ class AzotimizerAPI:
                 shutil.copyfileobj(resp, f)
 
             current_exe = Path(sys.executable)
-            pid = os.getpid()
+            log_file = temp_dir / "azotimizer_update.log"
             ps_script = (
-                f'Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue\n'
+                f'$ErrorActionPreference = "Continue"\n'
+                f'$exeName = [System.IO.Path]::GetFileNameWithoutExtension("{current_exe}")\n'
+                f'for ($w = 0; $w -lt 30; $w++) {{\n'
+                f'  if (-not (Get-Process -Name $exeName -ErrorAction SilentlyContinue)) {{ break }}\n'
+                f'  Start-Sleep -Milliseconds 300\n'
+                f'}}\n'
                 f'Start-Sleep -Milliseconds 500\n'
-                f'for ($i = 0; $i -lt 15; $i++) {{\n'
+                f'$copied = $false\n'
+                f'for ($i = 0; $i -lt 20; $i++) {{\n'
                 f'  try {{\n'
-                f'    Move-Item -LiteralPath "{new_exe}" -Destination "{current_exe}" -Force -ErrorAction Stop\n'
+                f'    Copy-Item -LiteralPath "{new_exe}" -Destination "{current_exe}" -Force -ErrorAction Stop\n'
+                f'    $copied = $true\n'
                 f'    break\n'
                 f'  }} catch {{\n'
+                f'    $_ | Out-File -FilePath "{log_file}" -Append\n'
                 f'    Start-Sleep -Milliseconds 400\n'
                 f'  }}\n'
                 f'}}\n'
-                f'Start-Process -FilePath "{current_exe}"\n'
+                f'if ($copied) {{\n'
+                f'  Remove-Item -LiteralPath "{new_exe}" -Force -ErrorAction SilentlyContinue\n'
+                f'  Start-Process -FilePath "{current_exe}"\n'
+                f'}}\n'
             )
             encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             subprocess.Popen(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+                creationflags=flags,
                 close_fds=True,
             )
             if self._window:
