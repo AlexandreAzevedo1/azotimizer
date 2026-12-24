@@ -1,0 +1,648 @@
+import ctypes
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+import winreg
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+
+def _bundle_root() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent
+
+
+def _load_config() -> dict[str, str]:
+    cfg_path = _bundle_root() / "config.json"
+    try:
+        return json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"app_version": "1.0.0", "github_repo": ""}
+
+
+def _parse_ver(v: str) -> tuple[int, ...]:
+    nums = []
+    for part in v.lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    return tuple(nums)
+
+
+def is_admin() -> bool:
+    """Check whether the current process has Windows Administrator privileges."""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def relaunch_as_admin() -> dict[str, Any]:
+    """Prompt UAC to relaunch the application with Administrator privileges."""
+    if is_admin():
+        return {"ok": True, "already_admin": True}
+    try:
+        if getattr(sys, "frozen", False):
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, "", str(Path(sys.executable).parent), 1
+            )
+        else:
+            script = str(Path(__file__).resolve().parent / "app.py")
+            params = f'"{script}"'
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, params, str(Path(script).parent), 1
+            )
+        if rc > 32:
+            return {"ok": True, "relaunching": True}
+        return {"ok": False, "error": f"UAC recusado ou falhou (código {rc})."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _run_ps(command: str, timeout: int = 15) -> tuple[int, str, str]:
+    """Run a PowerShell command silently without opening a console window."""
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = 0
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        startupinfo=startupinfo,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def _read_reg(root: int, subkey: str, name: str, default: Any = None) -> Any:
+    """Read a Windows Registry value safely without modifying anything."""
+    try:
+        with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, name)
+            return val
+    except OSError:
+        return default
+
+
+def _write_reg_dword(root: int, subkey: str, name: str, value: int) -> tuple[bool, str]:
+    """Write a DWORD value to Windows Registry (creates subkey if needed)."""
+    try:
+        with winreg.CreateKeyEx(root, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, int(value))
+        return True, "OK"
+    except PermissionError:
+        return False, "Permissão negada. Execute o AZOTIMIZER como Administrador."
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _measure_ping(host: str = "1.1.1.1", port: int = 53, timeout: float = 1.2) -> int | None:
+    """Measure TCP latency in milliseconds to a DNS server (non-intrusive)."""
+    try:
+        start = time.perf_counter()
+        with socket.create_connection((host, port), timeout=timeout):
+            elapsed = (time.perf_counter() - start) * 1000
+        return max(1, round(elapsed))
+    except OSError:
+        return None
+
+
+def _dir_size_mb(path: Path) -> float:
+    """Calculate total size of files in a directory in MB (best-effort)."""
+    total = 0
+    try:
+        if not path.exists():
+            return 0.0
+        for entry in path.rglob("*"):
+            if entry.is_file():
+                try:
+                    total += entry.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return round(total / (1024 * 1024), 1)
+
+
+class AzotimizerAPI:
+    """PyWebView JS-to-Python API for AZOTIMIZER."""
+
+    def __init__(self) -> None:
+        self._window = None
+        # Prime psutil cpu_percent so first reading is accurate
+        psutil.cpu_percent(interval=None)
+        self._last_disk_io = psutil.disk_io_counters()
+        self._last_disk_time = time.perf_counter()
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    # ---- Window Controls ----
+    def minimize_window(self) -> None:
+        if self._window:
+            self._window.minimize()
+
+    def toggle_maximize(self) -> None:
+        if self._window:
+            self._window.toggle_fullscreen()
+
+    def close_window(self) -> None:
+        if self._window:
+            self._window.destroy()
+
+    # ---- Admin & System Info ----
+    def get_app_status(self) -> dict[str, Any]:
+        cfg = _load_config()
+        return {
+            "app_name": "AZOTIMIZER",
+            "version": cfg.get("app_version", "1.0.0"),
+            "github_repo": cfg.get("github_repo", ""),
+            "is_admin": is_admin(),
+            "edition": "GRÁTIS • COMPLETO",
+        }
+
+    def check_for_updates(self) -> dict[str, Any]:
+        """Check GitHub Releases for a newer AZOTIMIZER.exe version."""
+        cfg = _load_config()
+        repo = (cfg.get("github_repo") or "").strip()
+        current_ver = cfg.get("app_version", "1.0.0")
+        if not repo:
+            return {"ok": True, "has_update": False, "reason": "repo_not_configured"}
+
+        url = f"https://api.github.com/repos/{repo}/releases/latest"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "AZOTIMIZER-Updater"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            latest_tag = str(data.get("tag_name", ""))
+            if not latest_tag or _parse_ver(latest_tag) <= _parse_ver(current_ver):
+                return {"ok": True, "has_update": False, "current_version": current_ver}
+
+            exe_url = None
+            for asset in data.get("assets", []):
+                if str(asset.get("name", "")).lower().endswith(".exe"):
+                    exe_url = asset.get("browser_download_url")
+                    break
+            if not exe_url:
+                return {"ok": True, "has_update": False, "reason": "no_exe_asset"}
+
+            return {
+                "ok": True,
+                "has_update": True,
+                "latest_version": latest_tag.lstrip("vV"),
+                "download_url": exe_url,
+            }
+        except Exception as exc:
+            return {"ok": False, "has_update": False, "error": str(exc)}
+
+    def install_update(self, download_url: str) -> dict[str, Any]:
+        """Download new AZOTIMIZER.exe and swap it cleanly on restart."""
+        if not getattr(sys, "frozen", False):
+            return {"ok": False, "error": "Auto-update só funciona no executável compilado (.exe)."}
+        try:
+            temp_dir = Path(os.environ.get("TEMP", "."))
+            new_exe = temp_dir / "AZOTIMIZER_update.exe"
+            req = urllib.request.Request(download_url, headers={"User-Agent": "AZOTIMIZER-Updater"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(new_exe, "wb") as f:
+                shutil.copyfileobj(resp, f)
+
+            current_exe = Path(sys.executable)
+            swap_cmd = temp_dir / "azotimizer_swap.cmd"
+            swap_cmd.write_text(
+                f'@echo off\n'
+                f'timeout /t 2 /nobreak >nul\n'
+                f'move /y "{new_exe}" "{current_exe}" >nul\n'
+                f'start "" "{current_exe}"\n'
+                f'del "%~f0"\n',
+                encoding="utf-8",
+            )
+            subprocess.Popen(
+                ["cmd", "/c", str(swap_cmd)],
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if self._window:
+                self._window.destroy()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def request_admin(self) -> dict[str, Any]:
+        res = relaunch_as_admin()
+        if res.get("ok") and res.get("relaunching") and self._window:
+            self._window.destroy()
+        return res
+
+    def get_live_telemetry(self) -> dict[str, Any]:
+        """Return live CPU, RAM, Disk activity, and Network Ping."""
+        cpu = round(psutil.cpu_percent(interval=None), 1)
+        mem = psutil.virtual_memory()
+        mem_used_gb = round(mem.used / (1024**3), 1)
+        mem_total_gb = round(mem.total / (1024**3), 1)
+        mem_pct = round(mem.percent, 1)
+
+        # Estimate disk throughput activity percentage
+        now = time.perf_counter()
+        dt = max(0.1, now - self._last_disk_time)
+        current_io = psutil.disk_io_counters()
+        disk_pct = 0.0
+        disk_mbps = 0.0
+        if current_io and self._last_disk_io:
+            delta_bytes = (
+                (current_io.read_bytes - self._last_disk_io.read_bytes)
+                + (current_io.write_bytes - self._last_disk_io.write_bytes)
+            )
+            disk_mbps = max(0.0, round((delta_bytes / dt) / (1024 * 1024), 1))
+            # Normalize against a 150 MB/s reference for visual percentage
+            disk_pct = min(100.0, round((disk_mbps / 150.0) * 100.0, 1))
+        self._last_disk_io = current_io
+        self._last_disk_time = now
+
+        ping_ms = _measure_ping()
+        return {
+            "cpu": cpu,
+            "mem_pct": mem_pct,
+            "mem_used_gb": mem_used_gb,
+            "mem_total_gb": mem_total_gb,
+            "disk_pct": disk_pct,
+            "disk_mbps": disk_mbps,
+            "ping_ms": ping_ms,
+        }
+
+    def get_system_overview(self) -> dict[str, Any]:
+        """Read-only scan of Windows hardware, tweaks state, and performance score."""
+        import platform
+
+        mem = psutil.virtual_memory()
+        disk_c = psutil.disk_usage("C:\\")
+        power_rc, power_out, _ = _run_ps("powercfg /getactivescheme")
+        active_power = power_out if power_rc == 0 else "Desconhecido"
+        is_high_perf = any(
+            token in active_power.lower()
+            for token in [
+                "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+                "e9a42b02-d5df-448d-aa00-03f14749eb61",
+                "alto desempenho",
+                "high performance",
+                "ultimate performance",
+                "desempenho máximo",
+                "ultra performance",
+            ]
+        )
+
+        cpu_name = str(
+            _read_reg(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "ProcessorNameString",
+                "Processador",
+            )
+        ).strip()
+        _, hw_json, _ = _run_ps(
+            r"""
+            $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 Name, AdapterRAM, DriverVersion
+            $qwMem = (Get-ItemProperty "HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*" -ErrorAction SilentlyContinue | Where-Object { $_."HardwareInformation.qwMemorySize" -gt 0 } | Select-Object -First 1 -ExpandProperty "HardwareInformation.qwMemorySize")
+            $vramBytes = if ($qwMem) { $qwMem } else { $gpu.AdapterRAM }
+            $ramSticks = @(Get-CimInstance Win32_PhysicalMemory)
+            $ramSpeed = ($ramSticks | Select-Object -First 1 -ExpandProperty Speed)
+            $board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1 Manufacturer, Product
+            $diskModel = (Get-CimInstance Win32_DiskDrive | Select-Object -First 1 -ExpandProperty Model)
+            $net = (Get-NetAdapter | Where-Object {$_.Status -eq 'Up' -and -not $_.Virtual} | Select-Object -First 1 -ExpandProperty InterfaceDescription)
+            if (-not $net) { $net = (Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Select-Object -First 1 -ExpandProperty InterfaceDescription) }
+            $osCap = (Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 -ExpandProperty Caption)
+            [PSCustomObject]@{
+              gpu_name = $gpu.Name
+              gpu_vram_gb = if ($vramBytes) { [math]::Round($vramBytes / 1GB, 1) } else { $null }
+              gpu_driver = $gpu.DriverVersion
+              ram_speed = $ramSpeed
+              ram_slots = $ramSticks.Count
+              board = ("$($board.Manufacturer) $($board.Product)").Trim()
+              disk_model = $diskModel
+              net_adapter = $net
+              os_caption = $osCap
+            } | ConvertTo-Json -Compress
+            """,
+            timeout=10,
+        )
+        import json
+
+        try:
+            hw = json.loads(hw_json) if hw_json else {}
+        except Exception:
+            hw = {}
+
+        gpu_name = (hw.get("gpu_name") or "GPU Padrão").strip()
+        cpu_freq = psutil.cpu_freq()
+        cpu_ghz = round(cpu_freq.max / 1000, 2) if cpu_freq and cpu_freq.max else None
+
+        # Read tweak states (purely read-only)
+        game_mode = _read_reg(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar", "AllowAutoGameMode", 1) == 1
+        game_dvr_off = _read_reg(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 1) == 0
+        hags_on = _read_reg(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1) == 2
+        telemetry_off = _read_reg(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 1) == 0
+        ads_off = _read_reg(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1) == 0
+        bing_off = _read_reg(winreg.HKEY_CURRENT_USER, r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", 0) == 1
+        net_throttling_off = _read_reg(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
+            "NetworkThrottlingIndex",
+            10,
+        ) == 0xFFFFFFFF
+        sys_resp_0 = _read_reg(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
+            "SystemResponsiveness",
+            20,
+        ) == 0
+        menu_delay_fast = _read_reg(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "MenuShowDelay", "400") in ("0", "10", 0, 10)
+
+        temp_mb = _dir_size_mb(Path(os.environ.get("TEMP", "")))
+        ping_ms = _measure_ping()
+
+        # Compute realistic score 0..100
+        score = 35
+        if is_high_perf:
+            score += 12
+        if game_mode:
+            score += 6
+        if game_dvr_off:
+            score += 8
+        if hags_on:
+            score += 8
+        if telemetry_off:
+            score += 7
+        if ads_off:
+            score += 4
+        if net_throttling_off:
+            score += 7
+        if sys_resp_0:
+            score += 5
+        if temp_mb < 300:
+            score += 5
+        if mem.percent < 70:
+            score += 3
+        score = min(100, score)
+
+        # Radar profile axes (0..100)
+        radar = {
+            "CPU": 90 if is_high_perf else 58,
+            "RAM": max(30, min(98, round(100 - mem.percent + 25))),
+            "GPU": (60 + (20 if hags_on else 0) + (20 if game_dvr_off else 0)),
+            "Rede": (65 + (20 if net_throttling_off else 0) + (15 if (ping_ms and ping_ms < 40) else 0)),
+            "Privacidade": (40 + (30 if telemetry_off else 0) + (15 if ads_off else 0) + (15 if bing_off else 0)),
+            "Disco": 92 if temp_mb < 250 else (72 if temp_mb < 1000 else 48),
+        }
+
+        return {
+            "os": hw.get("os_caption") or f"{platform.system()} {platform.release()}",
+            "cpu_name": cpu_name,
+            "cpu_ghz": cpu_ghz,
+            "gpu_name": gpu_name,
+            "gpu_vram_gb": hw.get("gpu_vram_gb"),
+            "gpu_driver": hw.get("gpu_driver"),
+            "ram_speed": hw.get("ram_speed"),
+            "ram_slots": hw.get("ram_slots"),
+            "board": hw.get("board") or "Desconhecida",
+            "disk_model": hw.get("disk_model") or "Disco Local (C:)",
+            "net_adapter": hw.get("net_adapter") or "Adaptador de Rede",
+            "cpu_cores": psutil.cpu_count(logical=False) or 0,
+            "cpu_threads": psutil.cpu_count(logical=True) or 0,
+            "ram_total_gb": round(mem.total / (1024**3), 1),
+            "disk_free_gb": round(disk_c.free / (1024**3), 1),
+            "disk_total_gb": round(disk_c.total / (1024**3), 1),
+            "temp_mb": temp_mb,
+            "active_power": active_power,
+            "score": score,
+            "radar": radar,
+            "tweaks": {
+                "high_perf_power": is_high_perf,
+                "game_mode": game_mode,
+                "game_dvr_off": game_dvr_off,
+                "hags_on": hags_on,
+                "telemetry_off": telemetry_off,
+                "ads_off": ads_off,
+                "bing_off": bing_off,
+                "net_throttling_off": net_throttling_off,
+                "sys_resp_0": sys_resp_0,
+                "menu_delay_fast": menu_delay_fast,
+            },
+        }
+
+    # ---- Safe Executable Actions (Only run when user clicks!) ----
+    def free_ram(self) -> dict[str, Any]:
+        """Trim working sets of running user processes without closing any apps."""
+        before = psutil.virtual_memory().used
+        trimmed = 0
+        psapi = ctypes.windll.psapi
+        kernel32 = ctypes.windll.kernel32
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_QUERY_INFORMATION = 0x0400
+
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid = proc.info["pid"]
+                if pid <= 4:
+                    continue
+                handle = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, False, pid)
+                if handle:
+                    try:
+                        if psapi.EmptyWorkingSet(handle):
+                            trimmed += 1
+                    finally:
+                        kernel32.CloseHandle(handle)
+            except Exception:
+                continue
+
+        time.sleep(0.3)
+        after = psutil.virtual_memory().used
+        freed_mb = max(0.0, round((before - after) / (1024 * 1024), 1))
+        return {
+            "ok": True,
+            "trimmed_processes": trimmed,
+            "freed_mb": freed_mb,
+            "message": f"Memória otimizada! {freed_mb} MB liberados em {trimmed} processos sem fechar nenhum aplicativo.",
+        }
+
+    def clean_temp_files(self) -> dict[str, Any]:
+        """Remove temporary files from user %TEMP% and Windows Temp (if admin)."""
+        targets = [Path(os.environ.get("TEMP", ""))]
+        if is_admin():
+            targets.append(Path(r"C:\Windows\Temp"))
+
+        removed_files = 0
+        freed_bytes = 0
+        for folder in targets:
+            if not folder.exists():
+                continue
+            for item in list(folder.iterdir()):
+                try:
+                    if item.is_file() or item.is_symlink():
+                        size = item.stat().st_size
+                        item.unlink()
+                        removed_files += 1
+                        freed_bytes += size
+                    elif item.is_dir():
+                        size = sum(f.stat().st_size for f in item.rglob("*") if f.is_file())
+                        shutil.rmtree(item, ignore_errors=False)
+                        removed_files += 1
+                        freed_bytes += size
+                except OSError:
+                    continue
+
+        freed_mb = round(freed_bytes / (1024 * 1024), 1)
+        return {
+            "ok": True,
+            "removed_items": removed_files,
+            "freed_mb": freed_mb,
+            "message": f"Limpeza concluída: {removed_files} itens removidos ({freed_mb} MB liberados).",
+        }
+
+    def optimize_network(self, dns_mode: str = "cloudflare") -> dict[str, Any]:
+        """Flush DNS and optionally set Cloudflare (1.1.1.1), Google (8.8.8.8), or DHCP DNS."""
+        if not is_admin():
+            return {"ok": False, "error": "Necessário executar como Administrador para alterar DNS e rede."}
+
+        _run_ps("ipconfig /flushdns")
+        if dns_mode == "cloudflare":
+            cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ServerAddresses ("1.1.1.1","1.0.0.1")'
+            label = "Cloudflare (1.1.1.1)"
+        elif dns_mode == "google":
+            cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ServerAddresses ("8.8.8.8","8.8.4.4")'
+            label = "Google (8.8.8.8)"
+        else:
+            cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ResetServerAddresses'
+            label = "Automático (DHCP)"
+
+        rc, _, err = _run_ps(cmd)
+        if rc != 0:
+            return {"ok": False, "error": err or "Falha ao configurar DNS."}
+        return {"ok": True, "message": f"Cache DNS limpo e DNS definido para {label}."}
+
+    def apply_tweak(self, tweak_id: str, enable: bool) -> dict[str, Any]:
+        """Apply or revert a single Windows optimization tweak."""
+        if tweak_id == "high_perf_power":
+            guid = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" if enable else "381b4222-f694-41f0-9685-ff5bb260df2e"
+            rc, _, err = _run_ps(f"powercfg /setactive {guid}")
+            if rc != 0:
+                return {"ok": False, "error": err or "Falha ao alterar plano de energia."}
+            return {"ok": True, "message": "Plano de energia atualizado."}
+
+        if tweak_id == "game_mode":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar", "AllowAutoGameMode", 1 if enable else 0
+            )
+            return {"ok": ok, "message": "Modo de Jogo atualizado." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "game_dvr_off":
+            val = 0 if enable else 1
+            ok1, msg1 = _write_reg_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", val)
+            ok2, msg2 = _write_reg_dword(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", val
+            )
+            ok = ok1 and ok2
+            return {"ok": ok, "message": "Xbox Game DVR atualizado." if ok else (msg1 or msg2), "error": None if ok else (msg1 or msg2)}
+
+        if tweak_id == "hags_on":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+                "HwSchMode",
+                2 if enable else 1,
+            )
+            return {"ok": ok, "message": "HAGS (GPU Scheduling) atualizado (reinicie para efeito)." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "telemetry_off":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+                "AllowTelemetry",
+                0 if enable else 1,
+            )
+            return {"ok": ok, "message": "Telemetria do Windows atualizada." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "ads_off":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
+                "Enabled",
+                0 if enable else 1,
+            )
+            return {"ok": ok, "message": "ID de Publicidade atualizado." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "bing_off":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Policies\Microsoft\Windows\Explorer",
+                "DisableSearchBoxSuggestions",
+                1 if enable else 0,
+            )
+            return {"ok": ok, "message": "Sugestões Bing no Menu Iniciar atualizadas." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "net_throttling_off":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
+                "NetworkThrottlingIndex",
+                0xFFFFFFFF if enable else 10,
+            )
+            return {"ok": ok, "message": "Network Throttling atualizado." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "sys_resp_0":
+            ok, msg = _write_reg_dword(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
+                "SystemResponsiveness",
+                0 if enable else 20,
+            )
+            return {"ok": ok, "message": "Prioridade de resposta multimídia atualizada." if ok else msg, "error": None if ok else msg}
+
+        if tweak_id == "menu_delay_fast":
+            try:
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, "MenuShowDelay", 0, winreg.REG_SZ, "0" if enable else "400")
+                return {"ok": True, "message": "Velocidade de menus atualizada."}
+            except OSError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        return {"ok": False, "error": f"Tweak desconhecido: {tweak_id}"}
+
+    def get_startup_items(self) -> list[dict[str, str]]:
+        """List Windows startup registry entries (read-only)."""
+        items: list[dict[str, str]] = []
+        locations = [
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "Usuário (HKCU)"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "Sistema (HKLM)"),
+        ]
+        for root, path, scope in locations:
+            try:
+                with winreg.OpenKey(root, path, 0, winreg.KEY_READ) as key:
+                    i = 0
+                    while True:
+                        try:
+                            name, val, _ = winreg.EnumValue(key, i)
+                            items.append({"name": name, "command": str(val), "scope": scope})
+                            i += 1
+                        except OSError:
+                            break
+            except OSError:
+                continue
+        return items
+
+    def create_restore_point(self) -> dict[str, Any]:
+        """Create a Windows System Restore Point (requires Admin)."""
+        if not is_admin():
+            return {"ok": False, "error": "Execute como Administrador para criar um Ponto de Restauração."}
+        rc, _, err = _run_ps(
+            'Checkpoint-Computer -Description "AZOTIMIZER Backup" -RestorePointType "MODIFY_SETTINGS"',
+            timeout=60,
+        )
+        if rc != 0:
+            return {"ok": False, "error": err or "Não foi possível criar o ponto de restauração."}
+        return {"ok": True, "message": "Ponto de Restauração 'AZOTIMIZER Backup' criado com sucesso!"}
