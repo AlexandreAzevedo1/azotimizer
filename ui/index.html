@@ -180,9 +180,6 @@
         <button class="nav-btn" data-view="cleanup" title="Limpeza de Disco">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
         </button>
-        <button class="nav-btn" data-view="startup" title="Inicialização">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-        </button>
         <button class="nav-btn" data-view="backup" title="Backup & Restauração">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
         </button>
@@ -200,7 +197,6 @@
       <header class="topbar pywebview-drag-region">
         <div class="topbar-left">
           <span class="brand-pill">AZOTIMIZER</span>
-          <span class="free-pill">100% GRÁTIS • SEM LIMITES</span>
         </div>
         <div class="topbar-right">
           <div id="user-pill" class="user-pill" style="display:none;">
@@ -472,19 +468,6 @@
               <p class="muted">Tamanho estimado atual: <strong id="cleanup-temp-val">-- MB</strong></p>
             </div>
             <button class="btn-primary" id="btn-run-cleanup">Limpar Arquivos Temporários</button>
-          </div>
-        </section>
-
-        <!-- STARTUP VIEW -->
-        <section id="view-startup" class="view">
-          <div class="view-header">
-            <div>
-              <h1>Inicialização</h1>
-              <p>Programas configurados para iniciar junto com o Windows (visualização).</p>
-            </div>
-          </div>
-          <div class="card">
-            <div id="startup-list" class="startup-list">Carregando programas...</div>
           </div>
         </section>
 

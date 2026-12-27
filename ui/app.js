@@ -86,7 +86,6 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => {
     v.classList.toggle("active", v.id === `view-${viewName}`);
   });
-  if (viewName === "startup") loadStartup();
   if (viewName === "admin_pcs") loadAdminFleet();
   if (viewName === "fps_games") loadFpsGames(currentFpsPreset);
 }
