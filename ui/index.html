@@ -372,6 +372,23 @@
               <span class="spec-v" id="spec-os">Carregando...</span>
             </div>
           </div>
+
+          <!-- HARDWARE HEALTH & TEMPERATURE -->
+          <div class="section-label" style="margin-top: 16px;">SAÚDE DO HARDWARE & TEMPERATURA</div>
+          <div class="specs-grid">
+            <div class="spec-item">
+              <span class="spec-k">TEMPERATURA CPU</span>
+              <span class="spec-v" id="health-cpu-temp">Verificando sensor...</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-k">TEMPERATURA GPU</span>
+              <span class="spec-v" id="health-gpu-temp">Verificando sensor...</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-k">SAÚDE DO SSD / DISCO</span>
+              <span class="spec-v" id="health-disk">Verificando S.M.A.R.T...</span>
+            </div>
+          </div>
         </section>
 
         <!-- TWEAKS VIEW -->
@@ -379,7 +396,18 @@
           <div class="view-header">
             <div>
               <h1>Otimizações Gerais</h1>
-              <p>Ative ou desative ajustes do Windows individualmente. Nenhuma alteração é feita até você clicar.</p>
+              <p>Aplique um perfil pronto em 1 clique ou ajuste cada opção individualmente.</p>
+            </div>
+          </div>
+          <div class="card profiles-card">
+            <div>
+              <h3>Perfis em 1 Clique</h3>
+              <p class="muted" id="profile-report">Escolha um perfil abaixo para otimizar ou restaurar o Windows.</p>
+            </div>
+            <div class="dns-actions">
+              <button class="btn-primary" onclick="applyProfile('gaming')">🎮 Modo Jogos (FPS Máximo)</button>
+              <button class="btn-secondary" onclick="applyProfile('work')">💼 Modo Trabalho</button>
+              <button class="btn-secondary" onclick="applyProfile('default')">↺ Restaurar Padrão Windows</button>
             </div>
           </div>
           <div class="tweaks-list" id="tweaks-all"></div>
@@ -428,15 +456,24 @@
           <div class="view-header">
             <div>
               <h1>Rede & DNS</h1>
-              <p>Reduza latência em jogos e melhore a velocidade de resolução de nomes.</p>
+              <p>Teste qual DNS tem o menor ping na sua conexão, aplique com 1 clique ou repare a rede.</p>
             </div>
+            <button class="btn-secondary" id="btn-repair-net">🛠 Reparar Rede (Winsock)</button>
           </div>
           <div class="card dns-card">
-            <h3>Provedor DNS Ativo</h3>
-            <p class="muted">Requer privilégios de Administrador para aplicar nos adaptadores conectados.</p>
+            <div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:12px;">
+              <div>
+                <h3>Benchmark & Provedor DNS</h3>
+                <p class="muted">Requer privilégios de Administrador para aplicar nos adaptadores conectados.</p>
+              </div>
+              <button class="btn-primary" id="btn-bench-dns">⚡ Testar Ping dos DNS</button>
+            </div>
+            <div id="dns-bench-results" class="dns-bench-grid"></div>
             <div class="dns-actions">
               <button class="btn-primary" onclick="applyDns('cloudflare')">Cloudflare (1.1.1.1)</button>
               <button class="btn-secondary" onclick="applyDns('google')">Google (8.8.8.8)</button>
+              <button class="btn-secondary" onclick="applyDns('quad9')">Quad9 (9.9.9.9)</button>
+              <button class="btn-secondary" onclick="applyDns('opendns')">OpenDNS (208.67.222.222)</button>
               <button class="btn-secondary" onclick="applyDns('dhcp')">Padrão Automático (DHCP)</button>
             </div>
           </div>

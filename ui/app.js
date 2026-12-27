@@ -368,6 +368,34 @@ window.applyDns = async (mode) => {
   showToast(res.ok ? res.message : res.error, !res.ok);
 };
 
+window.applyProfile = async (profileId) => {
+  const report = document.getElementById("profile-report");
+  report.textContent = "Aplicando perfil...";
+  const res = await window.pywebview.api.apply_profile(profileId);
+  if (!res.ok) {
+    report.textContent = res.error || "Falha ao aplicar perfil.";
+    showToast(res.error || "Falha ao aplicar perfil.", true);
+    return;
+  }
+  report.textContent = res.message;
+  showToast(res.message);
+  await loadOverview();
+};
+
+async function loadHealthSensors() {
+  try {
+    const h = await window.pywebview.api.get_health_sensors();
+    document.getElementById("health-cpu-temp").textContent =
+      h.cpu_temp_c !== null && h.cpu_temp_c !== undefined ? `${h.cpu_temp_c} °C` : "Sensor não exposto pelo BIOS";
+    document.getElementById("health-gpu-temp").textContent =
+      h.gpu_temp_c !== null && h.gpu_temp_c !== undefined ? `${h.gpu_temp_c} °C` : "Via driver Radeon/Adrenalin";
+    const statusLabel = h.disk_health === "Healthy" ? "Saudável" : (h.disk_health || "OK");
+    const warn = h.disk_free_pct !== undefined && h.disk_free_pct < 10 ? " (Quase cheio!)" : "";
+    document.getElementById("health-disk").textContent =
+      `${h.disk_name || "Disco"} • ${statusLabel} (${h.disk_free_pct ?? "--"}% livre)${warn}`;
+  } catch (e) {}
+}
+
 let authMode = "login";
 
 function setAuthError(msg, isSuccess = false) {
@@ -458,6 +486,24 @@ function setupAuthUI() {
 
   document.getElementById("btn-refresh-fleet").addEventListener("click", loadAdminFleet);
 
+  document.getElementById("btn-bench-dns").addEventListener("click", async () => {
+    const box = document.getElementById("dns-bench-results");
+    box.innerHTML = "<div class='muted'>Testando latência dos servidores DNS...</div>";
+    const res = await window.pywebview.api.benchmark_dns();
+    box.innerHTML = (res.results || []).map((r) => `
+      <div class="dns-bench-item ${r.id === res.best_id ? "best" : ""}">
+        <strong>${r.name} ${r.id === res.best_id ? "★" : ""}</strong>
+        <span>${r.ip}</span>
+        <strong style="color:${r.id === res.best_id ? "#86efac" : "#fca5a5"}">${r.ping_ms !== null ? r.ping_ms + " ms" : "Sem resposta"}</strong>
+      </div>
+    `).join("");
+  });
+
+  document.getElementById("btn-repair-net").addEventListener("click", async () => {
+    const res = await window.pywebview.api.repair_network();
+    showToast(res.ok ? res.message : res.error, !res.ok);
+  });
+
   document.querySelectorAll(".fps-preset-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".fps-preset-btn").forEach((b) => {
@@ -528,6 +574,7 @@ window.addEventListener("pywebviewready", async () => {
 
   await loadAppStatus();
   await loadOverview();
+  loadHealthSensors();
   await pollTelemetry();
   setInterval(pollTelemetry, 1500);
 

@@ -1076,6 +1076,12 @@ class AzotimizerAPI:
         elif dns_mode == "google":
             cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ServerAddresses ("8.8.8.8","8.8.4.4")'
             label = "Google (8.8.8.8)"
+        elif dns_mode == "quad9":
+            cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ServerAddresses ("9.9.9.9","149.112.112.112")'
+            label = "Quad9 (9.9.9.9)"
+        elif dns_mode == "opendns":
+            cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ServerAddresses ("208.67.222.222","208.67.220.220")'
+            label = "OpenDNS (208.67.222.222)"
         else:
             cmd = 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Set-DnsClientServerAddress -ResetServerAddresses'
             label = "Automático (DHCP)"
@@ -1084,6 +1090,145 @@ class AzotimizerAPI:
         if rc != 0:
             return {"ok": False, "error": err or "Falha ao configurar DNS."}
         return {"ok": True, "message": f"Cache DNS limpo e DNS definido para {label}."}
+
+    def benchmark_dns(self) -> dict[str, Any]:
+        """Measure real latency (ms) to major public DNS providers."""
+        providers = [
+            {"id": "cloudflare", "name": "Cloudflare", "ip": "1.1.1.1"},
+            {"id": "google", "name": "Google", "ip": "8.8.8.8"},
+            {"id": "quad9", "name": "Quad9", "ip": "9.9.9.9"},
+            {"id": "opendns", "name": "OpenDNS", "ip": "208.67.222.222"},
+        ]
+        results = []
+        for p in providers:
+            samples = [ms for _ in range(2) if (ms := _measure_ping(p["ip"], 53, 1.0)) is not None]
+            avg_ms = round(sum(samples) / len(samples)) if samples else None
+            results.append({**p, "ping_ms": avg_ms})
+        valid = [r for r in results if r["ping_ms"] is not None]
+        best_id = min(valid, key=lambda x: x["ping_ms"])["id"] if valid else None
+        return {"ok": True, "results": results, "best_id": best_id}
+
+    def repair_network(self) -> dict[str, Any]:
+        """Flush DNS cache and reset Winsock catalog (requires Admin)."""
+        if not is_admin():
+            return {"ok": False, "error": "Execute como Administrador para reparar o Winsock."}
+        _run_ps("ipconfig /flushdns; netsh winsock reset")
+        return {"ok": True, "message": "Cache DNS limpo e Winsock redefinido! Recomenda-se reiniciar se necessário."}
+
+    def apply_profile(self, profile_id: str) -> dict[str, Any]:
+        """Apply a full 1-click optimization profile and return before/after score."""
+        before_ov = self.get_system_overview()
+        score_before = before_ov.get("score", 0)
+
+        profiles = {
+            "gaming": {
+                "high_perf_power": True,
+                "sys_resp_0": True,
+                "menu_delay_fast": True,
+                "game_mode": True,
+                "game_dvr_off": True,
+                "hags_on": True,
+                "net_throttling_off": True,
+                "telemetry_off": True,
+                "ads_off": True,
+                "bing_off": True,
+            },
+            "work": {
+                "high_perf_power": False,
+                "sys_resp_0": False,
+                "menu_delay_fast": True,
+                "game_mode": True,
+                "game_dvr_off": True,
+                "hags_on": False,
+                "net_throttling_off": True,
+                "telemetry_off": True,
+                "ads_off": True,
+                "bing_off": True,
+            },
+            "default": {
+                "high_perf_power": False,
+                "sys_resp_0": False,
+                "menu_delay_fast": False,
+                "game_mode": True,
+                "game_dvr_off": False,
+                "hags_on": False,
+                "net_throttling_off": False,
+                "telemetry_off": False,
+                "ads_off": False,
+                "bing_off": False,
+            },
+        }
+        plan = profiles.get(profile_id)
+        if not plan:
+            return {"ok": False, "error": "Perfil desconhecido."}
+
+        applied = 0
+        errors = []
+        for tw_id, val in plan.items():
+            r = self.apply_tweak(tw_id, val)
+            if r.get("ok"):
+                applied += 1
+            elif r.get("error"):
+                errors.append(r["error"])
+
+        freed_mb = 0.0
+        if profile_id == "gaming":
+            ram_res = self.free_ram()
+            freed_mb = float(ram_res.get("freed_mb") or 0.0)
+
+        after_ov = self.get_system_overview()
+        score_after = after_ov.get("score", 0)
+        return {
+            "ok": applied > 0,
+            "profile": profile_id,
+            "applied": applied,
+            "score_before": score_before,
+            "score_after": score_after,
+            "freed_mb": freed_mb,
+            "error": errors[0] if (applied == 0 and errors) else None,
+            "message": f"Perfil aplicado ({applied} ajustes)! Nota: {score_before} → {score_after}/100"
+            + (f" • {freed_mb} MB RAM liberados" if freed_mb > 0 else ""),
+        }
+
+    def get_health_sensors(self) -> dict[str, Any]:
+        """Read real CPU/GPU temperature (when exposed by OS/drivers) and SSD health."""
+        _, out, _ = _run_ps(
+            r"""
+            $cpuTemp = $null
+            try {
+              $tz = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
+              if ($tz -and $tz.CurrentTemperature) {
+                $cpuTemp = [math]::Round(($tz.CurrentTemperature / 10) - 273.15, 1)
+              }
+            } catch {}
+
+            $gpuTemp = $null
+            if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+              try {
+                $nv = (nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits | Select-Object -First 1)
+                if ($nv) { $gpuTemp = [int]$nv }
+              } catch {}
+            }
+
+            $disk = Get-PhysicalDisk | Select-Object -First 1 FriendlyName, MediaType, HealthStatus, OperationalStatus
+            $vol = Get-PSDrive C
+            $freePct = [math]::Round(($vol.Free / ($vol.Free + $vol.Used)) * 100, 1)
+            [PSCustomObject]@{
+              cpu_temp_c = $cpuTemp
+              gpu_temp_c = $gpuTemp
+              disk_name = $disk.FriendlyName
+              disk_type = [string]$disk.MediaType
+              disk_health = [string]$disk.HealthStatus
+              disk_free_pct = $freePct
+            } | ConvertTo-Json -Compress
+            """,
+            timeout=8,
+        )
+        try:
+            data = json.loads(out) if out else {}
+        except Exception:
+            data = {}
+        return {"ok": True, **data}
 
     def apply_tweak(self, tweak_id: str, enable: bool) -> dict[str, Any]:
         """Apply or revert a single Windows optimization tweak."""

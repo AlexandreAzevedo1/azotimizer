@@ -498,6 +498,35 @@ body {
   color: var(--text-muted);
 }
 
+.profiles-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.dns-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  width: 100%;
+  margin: 10px 0;
+}
+.dns-bench-item {
+  background: #0b0b0f;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.dns-bench-item.best {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(22, 163, 74, 0.1);
+}
+
 @keyframes auraPulse {
   0% { transform: scale(0.92); opacity: 0.7; }
   100% { transform: scale(1.12); opacity: 1; }
