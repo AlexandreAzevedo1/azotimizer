@@ -611,6 +611,7 @@ class AzotimizerAPI:
                 f'}}\n'
                 f'if ($copied) {{\n'
                 f'  Remove-Item -LiteralPath "{new_exe}" -Force -ErrorAction SilentlyContinue\n'
+                f'  Remove-Item Env:_PYI_* -ErrorAction SilentlyContinue\n'
                 f'  Start-Process -FilePath "{current_exe}"\n'
                 f'}}\n'
                 f'Remove-Item -LiteralPath "{ps_file}" -Force -ErrorAction SilentlyContinue\n'
