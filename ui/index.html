@@ -309,7 +309,7 @@
 
           <!-- LIVE TELEMETRY -->
           <div class="section-label">AO VIVO</div>
-          <div class="live-grid">
+          <div class="live-grid" id="live-grid">
             <div class="card live-card">
               <div class="live-head">
                 <span class="live-name">CPU</span>
@@ -317,6 +317,14 @@
               </div>
               <svg class="sparkline" id="spark-cpu" viewBox="0 0 200 50" preserveAspectRatio="none"></svg>
               <div class="live-sub" id="live-cpu-sub">-- núcleos</div>
+            </div>
+            <div class="card live-card">
+              <div class="live-head">
+                <span class="live-name">PLACA DE VÍDEO (GPU)</span>
+                <span class="live-val"><span id="live-gpu">0</span><small>%</small></span>
+              </div>
+              <svg class="sparkline" id="spark-gpu" viewBox="0 0 200 50" preserveAspectRatio="none"></svg>
+              <div class="live-sub" id="live-gpu-sub">Detectando GPU...</div>
             </div>
             <div class="card live-card">
               <div class="live-head">
@@ -328,7 +336,7 @@
             </div>
             <div class="card live-card">
               <div class="live-head">
-                <span class="live-name">DISCO</span>
+                <span class="live-name">DISCO C: (NVMe)</span>
                 <span class="live-val"><span id="live-disk">0</span><small>%</small></span>
               </div>
               <svg class="sparkline" id="spark-disk" viewBox="0 0 200 50" preserveAspectRatio="none"></svg>
@@ -343,6 +351,7 @@
               <div class="live-sub" id="live-ping-sub">Latência 1.1.1.1</div>
             </div>
           </div>
+          <div class="live-grid" id="extra-disks-grid" style="margin-top: 10px;"></div>
 
           <!-- HARDWARE SPECS -->
           <div class="section-label" style="margin-top: 16px;">CONFIGURAÇÃO DO EQUIPAMENTO</div>

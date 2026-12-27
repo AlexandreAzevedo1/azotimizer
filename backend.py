@@ -638,7 +638,7 @@ class AzotimizerAPI:
         return res
 
     def get_live_telemetry(self) -> dict[str, Any]:
-        """Return live CPU, RAM, Disk activity, and Network Ping."""
+        """Return live CPU, GPU, RAM, Disk C:, per-drive disks (D:, E:, ...), and Ping."""
         cpu = round(psutil.cpu_percent(interval=None), 1)
         mem = psutil.virtual_memory()
         mem_used_gb = round(mem.used / (1024**3), 1)
@@ -657,19 +657,53 @@ class AzotimizerAPI:
                 + (current_io.write_bytes - self._last_disk_io.write_bytes)
             )
             disk_mbps = max(0.0, round((delta_bytes / dt) / (1024 * 1024), 1))
-            # Normalize against a 150 MB/s reference for visual percentage
             disk_pct = min(100.0, round((disk_mbps / 150.0) * 100.0, 1))
         self._last_disk_io = current_io
         self._last_disk_time = now
 
+        # Live GPU 3D utilization + per-drive (D:, E:, F:, G:...) activity
+        _, perf_json, _ = _run_ps(
+            r"""
+            $gpuPct = 0
+            try {
+              $g = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop | Where-Object { $_.Name -match 'engtype_3D' } | Measure-Object -Property UtilizationPercentage -Sum
+              if ($g -and $g.Sum -ne $null) { $gpuPct = [math]::Min(100, [math]::Round($g.Sum, 1)) }
+            } catch {}
+            $drives = @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_LogicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[A-Z]:$' -and $_.Name -ne 'C:' } | ForEach-Object {
+              $letter = $_.Name.TrimEnd(':')
+              $drv = Get-PSDrive -Name $letter -ErrorAction SilentlyContinue
+              $freeGb = if ($drv -and $drv.Free -ne $null) { [math]::Round($drv.Free / 1GB, 1) } else { $null }
+              $totGb = if ($drv -and $drv.Free -ne $null -and $drv.Used -ne $null) { [math]::Round(($drv.Free + $drv.Used) / 1GB, 1) } else { $null }
+              [PSCustomObject]@{
+                name = $_.Name
+                pct = [math]::Min(100, [int]$_.PercentDiskTime)
+                mbps = [math]::Round(($_.DiskBytesPersec / 1MB), 1)
+                free_gb = $freeGb
+                total_gb = $totGb
+              }
+            })
+            [PSCustomObject]@{ gpu_pct = $gpuPct; extra_disks = $drives } | ConvertTo-Json -Compress -Depth 4
+            """,
+            timeout=5,
+        )
+        try:
+            perf = json.loads(perf_json) if perf_json else {}
+        except Exception:
+            perf = {}
+        extra_disks = perf.get("extra_disks") or []
+        if isinstance(extra_disks, dict):
+            extra_disks = [extra_disks]
+
         ping_ms = _measure_ping()
         return {
             "cpu": cpu,
+            "gpu_pct": perf.get("gpu_pct", 0),
             "mem_pct": mem_pct,
             "mem_used_gb": mem_used_gb,
             "mem_total_gb": mem_total_gb,
             "disk_pct": disk_pct,
             "disk_mbps": disk_mbps,
+            "extra_disks": extra_disks,
             "ping_ms": ping_ms,
         }
 

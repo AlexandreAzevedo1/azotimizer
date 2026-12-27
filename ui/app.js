@@ -63,9 +63,11 @@ const TWEAKS_CATALOG = [
 
 const history = {
   cpu: Array(24).fill(0),
+  gpu: Array(24).fill(0),
   ram: Array(24).fill(0),
   disk: Array(24).fill(0),
-  ping: Array(24).fill(0)
+  ping: Array(24).fill(0),
+  disks: {}
 };
 
 let currentTweaksState = {};
@@ -298,6 +300,8 @@ async function loadOverview() {
   document.getElementById("qa-temp-size").textContent = `${data.temp_mb} MB de temporários`;
   document.getElementById("cleanup-temp-val").textContent = `${data.temp_mb} MB`;
   document.getElementById("live-cpu-sub").textContent = `${data.cpu_name} • ${data.cpu_cores}N/${data.cpu_threads}T`;
+  const vramLbl = data.gpu_vram_gb ? ` (${data.gpu_vram_gb} GB)` : "";
+  document.getElementById("live-gpu-sub").textContent = `${data.gpu_name}${vramLbl}`;
   document.getElementById("live-ping-sub").textContent = `${data.net_adapter} • 1.1.1.1`;
 
   // Populate full hardware specs
@@ -325,6 +329,7 @@ async function pollTelemetry() {
   try {
     const t = await window.pywebview.api.get_live_telemetry();
     document.getElementById("live-cpu").textContent = Math.round(t.cpu);
+    document.getElementById("live-gpu").textContent = Math.round(t.gpu_pct || 0);
     document.getElementById("live-ram").textContent = Math.round(t.mem_pct);
     document.getElementById("live-ram-sub").textContent = `${t.mem_used_gb} GB / ${t.mem_total_gb} GB`;
     document.getElementById("live-disk").textContent = Math.round(t.disk_pct);
@@ -332,14 +337,48 @@ async function pollTelemetry() {
     document.getElementById("live-ping").textContent = t.ping_ms !== null ? t.ping_ms : "--";
 
     history.cpu.push(t.cpu); history.cpu.shift();
+    history.gpu.push(t.gpu_pct || 0); history.gpu.shift();
     history.ram.push(t.mem_pct); history.ram.shift();
     history.disk.push(t.disk_pct); history.disk.shift();
     history.ping.push(t.ping_ms || 0); history.ping.shift();
 
     renderSparkline("spark-cpu", history.cpu, 100);
+    renderSparkline("spark-gpu", history.gpu, 100);
     renderSparkline("spark-ram", history.ram, 100);
     renderSparkline("spark-disk", history.disk, 100);
     renderSparkline("spark-ping", history.ping, 120);
+
+    // Per-drive extra disks (D:, E:, F:, G:, ...)
+    const extraGrid = document.getElementById("extra-disks-grid");
+    const disks = t.extra_disks || [];
+    if (disks.length) {
+      disks.forEach((d) => {
+        const key = d.name.replace(":", "");
+        if (!history.disks[key]) history.disks[key] = Array(24).fill(0);
+        history.disks[key].push(d.pct || 0);
+        history.disks[key].shift();
+
+        let card = document.getElementById(`disk-card-${key}`);
+        if (!card) {
+          card = document.createElement("div");
+          card.className = "card live-card";
+          card.id = `disk-card-${key}`;
+          card.innerHTML = `
+            <div class="live-head">
+              <span class="live-name">DISCO ${d.name}</span>
+              <span class="live-val"><span id="live-disk-${key}">0</span><small>%</small></span>
+            </div>
+            <svg class="sparkline" id="spark-disk-${key}" viewBox="0 0 200 50" preserveAspectRatio="none"></svg>
+            <div class="live-sub" id="live-disk-sub-${key}">0 MB/s</div>
+          `;
+          extraGrid.appendChild(card);
+        }
+        document.getElementById(`live-disk-${key}`).textContent = Math.round(d.pct || 0);
+        const spaceInfo = d.free_gb !== null && d.total_gb !== null ? ` • ${d.free_gb}/${d.total_gb} GB livres` : "";
+        document.getElementById(`live-disk-sub-${key}`).textContent = `${d.mbps || 0} MB/s${spaceInfo}`;
+        renderSparkline(`spark-disk-${key}`, history.disks[key], 100);
+      });
+    }
   } catch (e) {
     // ignore transient polling errors
   }
